@@ -23,16 +23,15 @@ const L = buf.length;
 const out = Buffer.allocUnsafe(L * 8 + 64);
 let o = 0;
 
-// Character classes: 1 digit, 2 noise, 3 plus, 4 letter or #, 5 CR, 6 LF,
-// 0 anything else (INVALID).
+// Character classes for everything except digits and LF, which the scan
+// checks by range first (they are most of the input): 2 noise, 3 plus,
+// 4 letter or #, 5 CR, 0 anything else (INVALID).
 const cls = new Uint8Array(128);
-for (let c = 48; c <= 57; c++) cls[c] = 1;
 for (const ch of ' \t-./()') cls[ch.charCodeAt(0)] = 2;
 cls[43] = 3;
 for (let c = 65; c <= 90; c++) cls[c] = cls[c + 32] = 4;
 cls[35] = 4;
 cls[13] = 5;
-cls[10] = 6;
 
 // The 46 calling codes as (code, trunk 0?, national-length mask) triples;
 // mask bit (len - 6) is set for each allowed national length 6..11.
@@ -105,28 +104,29 @@ while (i < L) {
   let bad = 0;  // line already INVALID; the rest is skipped
   for (;;) {
     if (i >= L) break;
-    const c = buf[i];
+    let c = buf[i];
+    if (c >= 48 && c <= 57) {
+      // A run of digits, the common case, in a tight loop.
+      do { d[n++] = c; c = buf[++i]; } while (c >= 48 && c <= 57);
+      continue;
+    }
+    if (c === 10) { i++; break; }
     const k = cls[c];
-    if (k === 1) {
-      d[n++] = c;
-      i++;
-    } else if (k === 2) {
-      i++;
-    } else if (k === 6) {
-      i++;
-      break;
+    if (k === 2) {
+      do { c = buf[++i]; } while (cls[c] === 2);
+      continue;
     } else if (k === 5) {
       // CR is only the CR of a CR LF line end.
       if (buf[i + 1] === 10) { i += 2; break; }
       bad = 1;
-      const j = buf.indexOf(10, i);
-      i = j < 0 ? L : j + 1;
+      while (i < L && buf[i] !== 10) i++;
+      i++;
       break;
     } else if (k === 3) {
       if (plus || n) {
         bad = 1;
-        const j = buf.indexOf(10, i);
-        i = j < 0 ? L : j + 1;
+        while (i < L && buf[i] !== 10) i++;
+        i++;
         break;
       }
       plus = 1;
@@ -135,16 +135,17 @@ while (i < L) {
       const j = tail(i);
       if (j < 0) {
         bad = 1;
-        const e = buf.indexOf(10, i);
-        i = e < 0 ? L : e + 1;
+        while (i < L && buf[i] !== 10) i++;
+        i++;
       } else {
         i = j;
       }
       break;
     } else {
+      // A character that is no noise settles the line; skip to its end.
       bad = 1;
-      const j = buf.indexOf(10, i);
-      i = j < 0 ? L : j + 1;
+      while (i < L && buf[i] !== 10) i++;
+      i++;
       break;
     }
   }
